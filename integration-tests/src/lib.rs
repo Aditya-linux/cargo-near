@@ -220,6 +220,46 @@ macro_rules! generate_abi_fn {
     }};
 }
 
+#[macro_export]
+macro_rules! abi_schema_fixture {
+    ($builder:ident, $schema_version:literal) => {
+        $builder! {
+            Code:
+            use near_sdk::near;
+
+            #[near(contract_state)]
+            #[derive(Default)]
+            pub struct Contract {}
+
+            #[near]
+            impl Contract {
+                pub fn add(&self, a: u32, b: u32) -> u32 {
+                    a + b
+                }
+            }
+
+            #[cfg(not(target_arch = "wasm32"))]
+            const _: () = {
+                #[unsafe(no_mangle)]
+                pub extern "C" fn __near_abi_execute() -> (*const u8, usize) {
+                    let mut data = std::mem::ManuallyDrop::new(
+                        concat!(
+                            "{\"schema_version\":\"",
+                            $schema_version,
+                            r##"","functions":[{"name":"execute","doc":null,"kind":"call","modifiers":[],"params":{"serialization_type":"json","body_schema":{"$ref":"#/definitions/Request"}},"callbacks":[],"callbacks_vec":null,"result":null}],"root_schema":{"$schema":"http://json-schema.org/draft-07/schema#","definitions":{"Request":{"type":"object","properties":{"data":{"type":"string"},"flag":{"type":"boolean"}},"required":["data"]}}}}"##
+                        )
+                        .as_bytes()
+                        .to_vec(),
+                    );
+                    data.shrink_to_fit();
+                    assert_eq!(data.len(), data.capacity());
+                    (data.as_ptr(), data.len())
+                }
+            };
+        }
+    };
+}
+
 pub struct BuildResult {
     pub wasm: Vec<u8>,
     pub abi_root: Option<cargo_near_build::near_abi::AbiRoot>,

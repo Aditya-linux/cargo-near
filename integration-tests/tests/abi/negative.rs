@@ -1,4 +1,4 @@
-use cargo_near_integration_tests::generate_abi_fn_with;
+use cargo_near_integration_tests::{abi_schema_fixture, generate_abi_fn_with, generate_abi_with};
 use function_name::named;
 
 #[test]
@@ -25,4 +25,13 @@ fn test_abi_weird_version() {
         Code:
         pub fn foo(&self, a: u32, b: u32) {}
     };
+}
+
+#[test]
+#[named]
+#[should_panic(
+    expected = "uses schema version 0.9.0, but this cargo-near supports up to 0.5.0: upgrade cargo-near to a newer version"
+)]
+fn test_abi_unsupported_schema_version() {
+    abi_schema_fixture!(generate_abi_with, "0.9.0");
 }

@@ -2,10 +2,17 @@ use std::collections::HashSet;
 use std::fs;
 
 use camino::Utf8Path;
+use eyre::WrapErr;
+use semver::Version;
 
 use crate::cargo_native::Dylib;
 use crate::pretty_print;
 use crate::types::near::build::output::CompilationArtifact;
+
+#[derive(serde::Deserialize)]
+struct AbiChunkHeader {
+    schema_version: String,
+}
 
 pub fn extract_abi_entries(
     artifact: &CompilationArtifact<Dylib>,
@@ -37,6 +44,7 @@ pub fn extract_abi_entries(
     );
 
     let mut entries = vec![];
+    let supported_schema_version = Version::parse(near_abi::SCHEMA_VERSION)?;
     unsafe {
         let lib = libloading::Library::new(dylib_path.as_str())?;
         for symbol in near_abi_symbols {
@@ -44,26 +52,47 @@ pub fn extract_abi_entries(
                 lib.get(symbol.as_bytes())?;
             let (ptr, len) = entry();
             let data = Vec::from_raw_parts(ptr as *mut _, len, len);
-            match serde_json::from_slice(&data) {
-                Ok(entry) => entries.push(entry),
-                Err(err) => {
-                    // unfortunately, we're unable to extract the raw error without Display-ing it first
-                    let mut err_str = err.to_string();
-                    if let Some((msg, rest)) = err_str.rsplit_once(" at line ") {
-                        if let Some((line, col)) = rest.rsplit_once(" column ") {
-                            if line.chars().all(|c| c.is_numeric())
-                                && col.chars().all(|c| c.is_numeric())
-                            {
-                                err_str.truncate(msg.len());
-                                err_str.shrink_to_fit();
-                                eyre::bail!(err_str);
-                            }
-                        }
-                    }
-                    eyre::bail!(err);
+            let header: AbiChunkHeader = deserialize_abi_chunk(&data, symbol.as_ref())?;
+            if let Ok(found_version) = Version::parse(&header.schema_version) {
+                if (found_version.major, found_version.minor)
+                    > (
+                        supported_schema_version.major,
+                        supported_schema_version.minor,
+                    )
+                {
+                    eyre::bail!(
+                        "the contract's ABI (symbol `{symbol}`) uses schema version {}, but this cargo-near supports up to {}: upgrade cargo-near to a newer version",
+                        header.schema_version,
+                        near_abi::SCHEMA_VERSION
+                    );
                 }
-            };
+            }
+            let entry = deserialize_abi_chunk(&data, symbol.as_ref())?;
+            entries.push(entry);
         }
     }
     Ok(entries)
+}
+
+fn deserialize_abi_chunk<'de, T>(data: &'de [u8], symbol: &str) -> eyre::Result<T>
+where
+    T: serde::Deserialize<'de>,
+{
+    match serde_json::from_slice::<T>(data) {
+        Ok(entry) => Ok(entry),
+        Err(err) => {
+            // unfortunately, we're unable to extract the raw error without Display-ing it first
+            let mut err_str = err.to_string();
+            if let Some((msg, rest)) = err_str.rsplit_once(" at line ") {
+                if let Some((line, col)) = rest.rsplit_once(" column ") {
+                    if line.chars().all(|c| c.is_numeric()) && col.chars().all(|c| c.is_numeric()) {
+                        err_str.truncate(msg.len());
+                        err_str.shrink_to_fit();
+                        eyre::bail!("failed to read ABI chunk `{symbol}`: {err_str}");
+                    }
+                }
+            }
+            Err(err).wrap_err_with(|| format!("failed to read ABI chunk `{symbol}`"))
+        }
+    }
 }
